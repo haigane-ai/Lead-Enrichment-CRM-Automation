@@ -1,0 +1,201 @@
+{
+  "name": "Lead Enrichment & CRM Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "new-lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "Webhook: New Lead Form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "lead-capture"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract and clean lead data from form submission\nconst formData = $input.first().json.body;\n\n// Extract fields\nconst email = formData.email?.toLowerCase().trim();\nconst name = formData.name?.trim() || 'Unknown';\nconst company = formData.company?.trim() || '';\nconst phone = formData.phone?.trim() || '';\nconst message = formData.message?.trim() || '';\n\n// Extract domain from email for company lookup\nconst domain = email ? email.split('@')[1] : '';\n\n// Current timestamp\nconst timestamp = new Date().toISOString();\n\nreturn [{\n  json: {\n    email: email,\n    name: name,\n    company: company,\n    phone: phone,\n    message: message,\n    domain: domain,\n    timestamp: timestamp,\n    status: 'new'\n  }\n}];"
+      },
+      "id": "extract",
+      "name": "Extract Lead Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hunter.io/v2/domain-search?domain={{ $json.domain }}&api_key=YOUR_HUNTER_API_KEY&limit=1",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "enrich",
+      "name": "Enrich Company Data (Hunter.io)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combine original lead data with enriched company data\nconst leadData = $input.first().json;\nconst enrichedData = $input.last().json?.data || {};\n\n// Extract company info from Hunter response\nlet companyName = leadData.company || enrichedData.organization || 'Unknown';\nlet industry = enrichedData.industry || 'Unknown';\nlet employeeCount = enrichedData.employees || 'Unknown';\nlet location = enrichedData.country || '';\nlet website = enrichedData.domain || leadData.domain;\n\n// Calculate lead score (simple scoring)\nlet score = 0;\nif (employeeCount !== 'Unknown' && parseInt(employeeCount) > 50) score += 30;\nif (industry !== 'Unknown') score += 20;\nif (leadData.phone) score += 20;\nif (leadData.message && leadData.message.length > 50) score += 30;\n\n// Determine lead quality\nlet quality = 'Cold';\nif (score >= 70) quality = 'Hot';\nelse if (score >= 40) quality = 'Warm';\n\nreturn [{\n  json: {\n    // Original lead data\n    email: leadData.email,\n    name: leadData.name,\n    phone: leadData.phone,\n    message: leadData.message,\n    timestamp: leadData.timestamp,\n    \n    // Enriched company data\n    company: companyName,\n    industry: industry,\n    employeeCount: employeeCount,\n    location: location,\n    website: website,\n    \n    // Lead scoring\n    score: score,\n    quality: quality,\n    status: 'enriched'\n  }\n}];"
+      },
+      "id": "combine",
+      "name": "Combine & Score Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $json.timestamp }}",
+            "Name": "={{ $json.name }}",
+            "Email": "={{ $json.email }}",
+            "Phone": "={{ $json.phone }}",
+            "Company": "={{ $json.company }}",
+            "Industry": "={{ $json.industry }}",
+            "Employees": "={{ $json.employeeCount }}",
+            "Location": "={{ $json.location }}",
+            "Score": "={{ $json.score }}",
+            "Quality": "={{ $json.quality }}",
+            "Message": "={{ $json.message }}",
+            "Status": "={{ $json.status }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "sheets",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "YOUR_SLACK_WEBHOOK_URL",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "=🎯 New {{ $json.quality }} Lead!\n\n*Name:* {{ $json.name }}\n*Email:* {{ $json.email }}\n*Company:* {{ $json.company }}\n*Industry:* {{ $json.industry }}\n*Employees:* {{ $json.employeeCount }}\n*Score:* {{ $json.score }}/100\n*Quality:* {{ $json.quality }}\n\n*Message:*\n{{ $json.message }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "slack",
+      "name": "Send Slack Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 180],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "quality_check",
+              "leftValue": "={{ $json.quality }}",
+              "rightValue": "Cold",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if",
+      "name": "IF Hot or Warm Lead",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "your-email@domain.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "=Thanks for your interest, {{ $json.name.split(' ')[0] }}!",
+        "text": "=Hi {{ $json.name.split(' ')[0] }},\n\nThank you for reaching out! We received your message and someone from our team will get back to you within 24 hours.\n\nIn the meantime, feel free to check out our resources at [your website].\n\nBest regards,\nThe Team",
+        "options": {}
+      },
+      "id": "email",
+      "name": "Send Follow-up Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1560, 200],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": true, \"message\": \"Lead captured successfully\", \"quality\": $json.quality, \"score\": $json.score } }}",
+        "options": {}
+      },
+      "id": "response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1560, 400]
+    }
+  ],
+  "connections": {
+    "Webhook: New Lead Form": {
+      "main": [[{ "node": "Extract Lead Data", "type": "main", "index": 0 }]]
+    },
+    "Extract Lead Data": {
+      "main": [[{ "node": "Enrich Company Data (Hunter.io)", "type": "main", "index": 0 }]]
+    },
+    "Enrich Company Data (Hunter.io)": {
+      "main": [[{ "node": "Combine & Score Lead", "type": "main", "index": 0 }]]
+    },
+    "Combine & Score Lead": {
+      "main": [[
+        { "node": "Save to Google Sheets", "type": "main", "index": 0 },
+        { "node": "Send Slack Notification", "type": "main", "index": 0 },
+        { "node": "IF Hot or Warm Lead", "type": "main", "index": 0 }
+      ]]
+    },
+    "IF Hot or Warm Lead": {
+      "main": [
+        [{ "node": "Send Follow-up Email", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Save to Google Sheets": {
+      "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {}
+}
